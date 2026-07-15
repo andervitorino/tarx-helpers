@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# tarx - safe tar create/extract helpers.
+set -euo pipefail
+
+VERSION="0.1.0"
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=../lib/safepath.sh
+. "$SCRIPT_DIR/../lib/safepath.sh"
+
+die() {
+  printf 'tarx: %s\n' "$*" >&2
+  exit 1
+}
+
+usage() {
+  cat <<'EOF'
+usage: tarx <command> [args]
+
+commands:
+  create <archive> <dir> [paths...]   create a gzipped archive from dir
+  extract <archive> <dest>            extract into dest after path checks
+  list <archive>                      list members with a safety report
+
+options:
+  -h, --help      show this help
+  -V, --version   print version
+
+exit codes:
+  0  ok
+  1  usage or archive error
+  2  unsafe member path found
+EOF
+}
+
+require_file() {
+  [ -f "$1" ] || die "no such archive: $1"
+}
+
+require_dir() {
+  [ -d "$1" ] || die "no such directory: $1"
+}
+
+cmd_create() {
+  [ "$#" -ge 2 ] || die "create needs an archive and a source directory"
+  local archive=$1
+  shift
+  local base=$1
+  shift
+  require_dir "$base"
+  [ "$#" -gt 0 ] || set -- .
+  local rel
+  for rel in "$@"; do
+    tarx_path_is_safe "$(tarx_clean_path "$rel")" || die "unsafe path: $rel"
+  done
+  tar -czf "$archive" -C "$base" "$@"
+  printf 'created %s from %s\n' "$archive" "$base"
+}
+
+cmd_extract() {
+  [ "$#" -eq 2 ] || die "extract needs an archive and a destination"
+  local archive=$1 dest=$2
+  require_file "$archive"
+  mkdir -p "$dest"
+  local members
+  members=$(mktemp)
+  tar -tzf "$archive" > "$members"
+  if ! tarx_check_members "$members"; then
+    rm -f "$members"
+    printf 'tarx: archive contains unsafe member paths\n' >&2
+    exit 2
+  fi
+  tar -xzf "$archive" -C "$dest" --no-same-owner
+  rm -f "$members"
+  printf 'extracted %s into %s\n' "$archive" "$dest"
+}
+
+cmd_list() {
+  [ "$#" -eq 1 ] || die "list needs an archive"
+  local archive=$1
+  require_file "$archive"
+  local member
+  tar -tzf "$archive" | while IFS= read -r member; do
+    if tarx_path_is_safe "$member"; then
+      printf 'ok     %s\n' "$member"
+    else
+      printf 'unsafe %s\n' "$member"
+    fi
+  done
+}
+
+main() {
+  [ "$#" -ge 1 ] || { usage; exit 1; }
+  local cmd=$1
+  shift
+  case $cmd in
+    create) cmd_create "$@" ;;
+    extract) cmd_extract "$@" ;;
+    list) cmd_list "$@" ;;
+    -h|--help) usage ;;
+    -V|--version) printf 'tarx %s\n' "$VERSION" ;;
+    *) usage >&2; die "unknown command: $cmd" ;;
+  esac
+}
+
+main "$@"
